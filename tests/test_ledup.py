@@ -114,6 +114,18 @@ class AdvertisingErrorTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(shutil.which('dbus-daemon'), 'requires a local dbus-daemon, not Bluetooth')
     async def test_optional_properties_and_sigterm_cleanup_with_another_advertiser(self):
+        adapter, manager = await self._send_until_sigterm(discoverable=False)
+        # Flags-first placement needs a discoverable adapter at registration; SIGTERM cleanup still restores it.
+        self.assertTrue(manager.discoverable)
+        self.assertEqual(adapter.writes, [True, False])
+
+    @unittest.skipUnless(shutil.which('dbus-daemon'), 'requires a local dbus-daemon, not Bluetooth')
+    async def test_already_discoverable_adapter_is_left_alone(self):
+        adapter, manager = await self._send_until_sigterm(discoverable=True)
+        self.assertTrue(manager.discoverable)
+        self.assertEqual(adapter.writes, [])
+
+    async def _send_until_sigterm(self, discoverable):
         from dbus_next import Message, Variant
         from dbus_next.aio import MessageBus
         from dbus_next.constants import PropertyAccess
@@ -122,10 +134,21 @@ class AdvertisingErrorTests(unittest.IsolatedAsyncioTestCase):
         class Adapter(ServiceInterface):
             def __init__(self):
                 super().__init__('org.bluez.Adapter1')
+                self.discoverable = discoverable
+                self.writes = []
 
             @dbus_property(access=PropertyAccess.READ)
             def Powered(self) -> 'b':
                 return True
+
+            @dbus_property()
+            def Discoverable(self) -> 'b':
+                return self.discoverable
+
+            @Discoverable.setter
+            def Discoverable(self, value: 'b'):
+                self.discoverable = value
+                self.writes.append(value)
 
         class Manager(ServiceInterface):
             def __init__(self):
@@ -146,6 +169,7 @@ class AdvertisingErrorTests(unittest.IsolatedAsyncioTestCase):
 
             @method()
             async def RegisterAdvertisement(self, path: 'o', options: 'a{sv}'):
+                self.discoverable = adapter.discoverable
                 self.path = path
                 self.txpower = await service.call(Message(
                     destination=self.client, path=path, interface='org.freedesktop.DBus.Properties',
@@ -176,12 +200,13 @@ class AdvertisingErrorTests(unittest.IsolatedAsyncioTestCase):
         service = None
         process = None
         manager = Manager()
+        adapter = Adapter()
         try:
             address = (await asyncio.wait_for(daemon.stdout.readline(), 5)).decode().strip()
             service = await MessageBus(bus_address=address).connect()
             await service.request_name('org.bluez')
             service.export('/', ServiceInterface('org.ledup.Regression'))
-            service.export('/org/bluez/hci0', Adapter())
+            service.export('/org/bluez/hci0', adapter)
             service.export('/org/bluez/hci0', manager)
 
             def capture_client(message):
@@ -229,6 +254,7 @@ class AdvertisingErrorTests(unittest.IsolatedAsyncioTestCase):
                 service._sock.close()
             daemon.terminate()
             await daemon.wait()
+        return adapter, manager
 
 
 if __name__ == '__main__':

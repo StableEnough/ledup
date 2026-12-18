@@ -7,19 +7,20 @@ Local BLE advertising control for LEDUP lights (Python CLI, `ledup.py`). Read `R
 ```sh
 uv sync --group dev                              # install deps (Python 3.14 only)
 uv run python -m unittest discover -s tests -v   # tests; no Bluetooth/root/APK needed
+uv sync --group ha && uv run pytest              # Home Assistant integration tests (tests/ha, pytest)
 uv run ruff check .                              # lint (CI runs this too)
 uv run ty check                                  # type check ledup.py + tools/ (CI runs this too)
 uv run python ledup.py send --product wtrtd200f --key 5 --dry-run   # safe: never transmits
 ```
 
-CI (`.github/workflows/ci.yml`, GitHub Actions) runs `uv sync --locked --group dev`, `ruff check`, `ty check`, the unittest suite, hassfest, and the HACS validator. Keep `uv.lock` committed and in sync (`uv lock` after editing `pyproject.toml`).
+CI (`.github/workflows/ci.yml`, GitHub Actions) runs `uv sync --locked --group dev`, `ruff check`, `ty check`, the unittest suite, the `tests/ha` pytest suite, hassfest, and the HACS validator. Keep `uv.lock` committed and in sync (`uv lock` after editing `pyproject.toml`).
 
 ## Layout
 
 - `ledup.py`: the CLI: SQLite counters, BlueZ advertising over D-Bus.
 - `custom_components/ledup/`: HACS integration (buttons sending through an ESPHome relay action). `protocol.py` holds the encoder (CRC + whitening), catalog loader, and counter math shared with the CLI; `commands.json` is the static product/command catalog extracted from the app.
 - `esphome/ledup.yaml`: ESPHome snippet adding the `ledup_advertise` relay action to a Bluetooth proxy.
-- `tests/`: unittest suite; `tests/fixtures/native_vectors.json` holds golden vectors from the native encoder.
+- `tests/`: unittest suite; `tests/fixtures/native_vectors.json` holds golden vectors from the native encoder. `tests/ha/` is a separate pytest suite (no `__init__.py`, so unittest discovery skips it) using `pytest-homeassistant-custom-component`.
 - `tools/native_oracle.py`: runs the app's ARM64 encoder under Unicorn to verify the Python port. Needs the untracked `LEDUP_3.7_APKPure.xapk`.
 - `tools/probe_products.sh`: transmits Switch to every product to find an unknown product ID. Real hardware only.
 

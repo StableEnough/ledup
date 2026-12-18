@@ -40,6 +40,8 @@ BlueZ's `SupportedInstances` counts remaining free slots, not total capacity. An
 
 Each send advertises for `--duration 3.0` seconds by default, requests a 100 ms advertising interval, then unregisters. Older BlueZ stacks may ignore interval properties: use `sudo btmon` to inspect the interval accepted by the controller rather than assuming parity. Measuring actual over-air timing requires a separate receiver. SIGINT/SIGTERM close the advertiser. There are no automatic retries: repeating a toggle can undo the intended action.
 
+If the adapter is not already discoverable, the CLI makes it discoverable for the send window and restores it afterwards, because BlueZ only puts the Flags structure in front of the payload for a discoverable adapter (see [PROTOCOL.md](PROTOCOL.md#4-bluetooth-advertising-transport)). During that window other devices can see the host. If the process is killed with SIGKILL, BlueZ's `DiscoverableTimeout` (180 s by default) ends it.
+
 `TxPower` is intentionally omitted, leaving power selection to BlueZ and the controller; no TX-power AD field is added. Reads of absent optional properties receive standard D-Bus errors without traceback logging.
 
 Successful sends print the same JSON shape as dry-run, with `advertised: true` only after the advertising lifecycle completes. This means **transmitted, not acknowledged by the lights**. Errors exit 1, usage errors 2, interruptions 130 (including SIGINT/SIGTERM during advertisement cleanup). Rejected system D-Bus authentication produces a permission-focused error without a traceback; a connection closed during authentication exits 1 rather than hanging. Broadcasts may affect multiple compatible lights in range; there is no per-device targeting or cryptographic authentication.
@@ -56,7 +58,7 @@ The `custom_components/ledup` integration exposes one button per catalog command
 2. In HACS, add `https://github.com/StableEnough/ledup` as a custom repository (category **Integration**), install **LEDUP**, and restart Home Assistant.
 3. Add the **LEDUP** integration: pick your product ID and the relay action. Add one entry per product. No product ID? Choose **I don't know** instead: setup sends Switch for each product in turn (up to 16 real toggles) and asks whether the lights toggled; the first **Yes** is saved.
 
-Each button press reserves counters (stored in Home Assistant's `.storage/ledup_counters`, separate from the CLI's SQLite file) and has the ESP advertise the payload non-connectably at a 100 ms interval for 3 s; a new press restarts the window. Buttons are stateless, like the app: Switch is still a toggle. The ESP sends the whole advertising data itself, including the Flags structure Linux/Android add automatically (see [PROTOCOL.md](PROTOCOL.md#4-bluetooth-advertising-transport)).
+Each button press reserves counters (stored in Home Assistant's `.storage/ledup`, separate from the CLI's SQLite file) and has the ESP advertise the payload non-connectably at a 100 ms interval for 3 s; a new press restarts the window. Buttons are stateless, like the app: Switch is still a toggle. The ESP sends the whole advertising data itself, including the leading Flags structure the payload placement depends on (see [PROTOCOL.md](PROTOCOL.md#4-bluetooth-advertising-transport)).
 
 ## Verification
 
@@ -64,13 +66,15 @@ Each button press reserves counters (stored in Home Assistant's `.storage/ledup_
 uv sync --group dev
 uv run python -m unittest discover -s tests
 uv run --group dev python tools/native_oracle.py --xapk LEDUP_3.7_APKPure.xapk --verify
+uv sync --group ha && uv run pytest   # Home Assistant integration tests (tests/ha)
 ```
 
 Tests need no Bluetooth, root, APK, or emulator:
 
 - Checked-in native fixtures and temporary SQLite databases cover encoding and counters.
 - Authentication regressions launch the actual CLI against local sockets that reject authentication or disconnect mid-response.
-- An isolated D-Bus daemon with simulated BlueZ checks that one occupied slot plus one free slot permits advertising, optional-property reads return `UnknownProperty`, writes to read-only properties return `PropertyReadOnly`, and interruption during cleanup exits 130 and closes the advertising client's bus connection without a traceback. Only this check is skipped if `dbus-daemon` is unavailable.
+- An isolated D-Bus daemon with simulated BlueZ checks that one occupied slot plus one free slot permits advertising, optional-property reads return `UnknownProperty`, writes to read-only properties return `PropertyReadOnly`, the adapter is discoverable while the advertisement registers and is restored afterwards (an already-discoverable adapter is left alone), and interruption during cleanup exits 130 and closes the advertising client's bus connection without a traceback. Only this check is skipped if `dbus-daemon` is unavailable.
+- `pytest-homeassistant-custom-component` runs the integration in a test Home Assistant with a mocked relay action: config and probe flows, setup/unload, and a button press checked against the golden payload and stored counters.
 - The explicit oracle uses Unicorn to execute the actual ARM64 C++ encoder from the XAPK's ABI split. It verifies the native SHA-256 before using version-specific addresses, compares 2,287 cases against the port, and varies discarded allocation/stack padding across three fill patterns per case. It hooks allocation/copy/delete only; CRC and whitening execute natively.
 
 Regenerate the 14 native-only golden vectors (does not import the Python encoder):
@@ -86,9 +90,9 @@ Real-controller smoke checks passed on an Intel USB adapter (`hci0`, BlueZ 5.82)
 - The exact manufacturer payload reached the controller, the controller accepted a 100 ms interval, and advertising was disabled/removed after the default three-second send.
 - Normal sends exited 0 with empty stderr; SIGINT and SIGTERM exited 130 with no traceback and restored the active advertising count to zero.
 - An invalid adapter exited 1 without success JSON.
-- `TxPower` remained unspecified and advertising data remained 20 bytes, including its AD wrapper.
+- `TxPower` remained unspecified and advertising data remained 20 bytes, including its AD wrapper. This was before the CLI made the adapter discoverable during sends, so it had no leading Flags structure.
 
-**Still unverified:** over-air reception/timing and physical light response. The Home Assistant integration was only exercised in a test Home Assistant instance with a mocked relay action. `esphome/ledup.yaml` is flashed on a real ESP32-C3 `bluetooth_proxy` and its action returns success, but a nearby Linux BLE scanner did not hear the advertisement (range vs. silent start failure not yet split); advertising alongside proxy scanning and the Flags-first payload placement remain untested. `btmon` establishes host/controller traffic, not individual RF transmissions; a separate receiver is needed for RF-byte capture and actual packet cadence. When the tree is accessible, select its actual product ID and observe steady/effect, Switch, another mode, and repeated mode commands across separate CLI invocations. Record the actual product ID and actions; support in the catalog is not proof that every product was physically tested.
+**Still unverified:** over-air reception/timing and physical light response. The Home Assistant integration was only exercised in a test Home Assistant instance with a mocked relay action. `esphome/ledup.yaml` is flashed on a real ESP32-C3 `bluetooth_proxy` and its action returns success, but a nearby Linux BLE scanner did not hear the advertisement (range vs. silent start failure not yet split); advertising alongside proxy scanning and the Flags-first payload placement remain untested. The CLI's Flags-first placement (23-byte advertising data starting `02 01`) has not been re-run on a real controller yet. `btmon` establishes host/controller traffic, not individual RF transmissions; a separate receiver is needed for RF-byte capture and actual packet cadence. When the tree is accessible, select its actual product ID and observe steady/effect, Switch, another mode, and repeated mode commands across separate CLI invocations. Record the actual product ID and actions; support in the catalog is not proof that every product was physically tested.
 
 ## Protocol provenance
 

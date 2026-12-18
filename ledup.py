@@ -109,6 +109,7 @@ async def advertise(payload: bytes, *, adapter: str | None, duration: float) -> 
     bus = None
     manager = None
     registered = False
+    made_discoverable = False
     pending = []
     path = '/org/ledup/advertisement0'
     primary_error = None
@@ -149,14 +150,21 @@ async def advertise(payload: bytes, *, adapter: str | None, duration: float) -> 
         else:
             raise RuntimeError('No Bluetooth controller with LE advertising support; attach an advertising-capable adapter')
         interfaces = candidates[selected]
-        if not interfaces.get('org.bluez.Adapter1', {}).get('Powered', Variant('b', False)).value:
+        adapter_props = interfaces.get('org.bluez.Adapter1', {})
+        if not adapter_props.get('Powered', Variant('b', False)).value:
             raise RuntimeError(f'{selected.rsplit("/", 1)[-1]} is powered off; power it on with bluetoothctl power on')
         properties = interfaces['org.bluez.LEAdvertisingManager1']
         # BlueZ reports remaining free slots, not total capacity.
         if 'SupportedInstances' in properties and properties['SupportedInstances'].value == 0:
             raise RuntimeError('No free Bluetooth advertising instances; stop your other advertising client')
         info = await bus.introspect('org.bluez', selected)
-        manager = bus.get_proxy_object('org.bluez', selected, info).get_interface('org.bluez.LEAdvertisingManager1')
+        proxy = bus.get_proxy_object('org.bluez', selected, info)
+        manager = proxy.get_interface('org.bluez.LEAdvertisingManager1')
+        controller = proxy.get_interface('org.bluez.Adapter1')
+        # The kernel prepends Flags only for discoverable instances; the payload must sit at PDU offset 15.
+        if not adapter_props.get('Discoverable', Variant('b', False)).value:
+            await controller.set_discoverable(True)  # ty: ignore[unresolved-attribute]
+            made_discoverable = True
         bus.export(path, Advertisement())
         await manager.call_register_advertisement(path, {})  # ty: ignore[unresolved-attribute]
         registered = True
@@ -187,6 +195,11 @@ async def advertise(payload: bytes, *, adapter: str | None, duration: float) -> 
                 await asyncio.wait_for(manager.call_unregister_advertisement(path), 5)  # ty: ignore[unresolved-attribute]
         except (Exception, asyncio.CancelledError) as exc:
             cleanup_error = exc
+        try:
+            if made_discoverable and bus.connected:
+                await asyncio.wait_for(controller.set_discoverable(False), 5)  # ty: ignore[unresolved-attribute]
+        except (Exception, asyncio.CancelledError) as exc:
+            cleanup_error = cleanup_error or exc
         finally:
             if bus is not None:
                 bus.unexport(path)
@@ -199,7 +212,7 @@ async def advertise(payload: bytes, *, adapter: str | None, duration: float) -> 
             if primary_error is None:
                 if isinstance(cleanup_error, asyncio.CancelledError):
                     raise cleanup_error
-                raise RuntimeError(f'Failed to unregister advertisement: {cleanup_error}') from cleanup_error
+                raise RuntimeError(f'Failed to clean up advertisement: {cleanup_error}') from cleanup_error
             print(f'Warning: advertisement cleanup failed: {cleanup_error}', file=sys.stderr)
 
 
